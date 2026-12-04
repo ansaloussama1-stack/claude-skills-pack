@@ -1,0 +1,5 @@
+node_modules/
+*.lens/
+.DS_Store
+Thumbs.db
+.env
