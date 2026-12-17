@@ -1,0 +1,10 @@
+{
+  "name": "design-lens",
+  "version": "2.0.0",
+  "private": true,
+  "description": "See a design or a website clearly: screenshots, readable tiles, text checks and the computed style system (styles.json).",
+  "type": "module",
+  "bin": { "design-lens": "lens.mjs" },
+  "engines": { "node": ">=18" },
+  "dependencies": { "playwright": "^1.57.0" }
+}
