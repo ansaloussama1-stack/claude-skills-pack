@@ -11,7 +11,7 @@
 // Local .html (default, the original behaviour): one fixed canvas (--w 1080 --h 1350), text checks
 //   inside the canvas, screenshot, then quarter crops + 3x3 grid. Image: crops only.
 //
-// Options: --out <dir>  --w <px> --h <px>  --q "a=1"  --site  --viewports 390x844,1440x900
+// Options: --out <dir>  --w <px> --h <px>  --q "a=1"  --site  --viewports 390x844,1440x900  --no-open
 //          --max-tiles <n> (default 12 per viewport)  --timeout <ms> (default 45000)
 // Exit code: 0 = no blocking issue, 1 = a check failed, 2 = usage / load error.
 import { createRequire } from 'node:module'
@@ -20,7 +20,7 @@ import { basename, dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
-const BOOL = new Set(['site', 'help'])
+const BOOL = new Set(['no-open', 'site', 'help'])
 const args = process.argv.slice(2)
 const flags = {}, pos = []
 for (let i = 0; i < args.length; i++) {
@@ -273,6 +273,127 @@ async function crops(shot) {
   console.log(`lens: crops in ${out} -> q-tl/q-tr/q-bl/q-br.png (full resolution), grid.png (${IW}x${IH})`)
 }
 
+// Details: craft points a template misses (see lens.mjs in client-demos/tools for the same rules)
+function detailsAudit({ mobile }) {
+  const out = [], count = {}, lang = (document.documentElement.lang || '').slice(0, 2).toLowerCase();
+  const push = (level, rule, msg, el, cap = 3) => { count[rule] = (count[rule] || 0) + 1; if (count[rule] <= cap) out.push({ level, rule, msg, el }); };
+  const name = (e) => { let d = e.tagName.toLowerCase() + (e.id ? '#' + e.id : ''); const t = (e.innerText || e.alt || '').trim().replace(/\s+/g, ' ').slice(0, 44); return t ? d + ` "${t}"` : d; };
+  const shown = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }); };
+  const SKIP = 'script,style,noscript,code,pre,kbd,samp,textarea,input,select,option,svg,[contenteditable],[aria-hidden=true],.sr,.sr-only,.visually-hidden';
+  // 1. text: punctuation and spaces, read from every visible text node
+  const tw = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, { acceptNode: (n) => n.data.trim() && n.parentElement && !n.parentElement.closest(SKIP) && shown(n.parentElement) ? 1 : 2 });
+  const snip = (t, i) => '…' + t.slice(Math.max(0, i - 18), i + 18).replace(/\s+/g, ' ').trim() + '…';
+  const RULES = [
+    ['quotes', /(^|[\s(\[«])["'](?=\p{L})|\p{L}["'](?=[\s.,;:!?)»]|$)/u, 'Straight quote: use typographic quotes (“ ” ‘ ’ or « »)'],
+    ['quotes', /\p{L}'\p{L}/u, 'Straight apostrophe: use ’'],
+    ['dash', /\p{L} - \p{L}/u, 'Spaced hyphen used as a dash: use an en dash (–) or em dash (—)'],
+    ['ellipsis', /\.\.\./, 'Three dots: use the ellipsis character (…)'],
+    ['nbsp', /\d \d{3}(?!\d)/, 'Thousands separated by a normal space: the number can break across two lines (use a non-breaking or narrow space)'],
+    ['nbsp', /\d (km|kg|ch|cv|ko|mo|go|kb|mb|gb|dh|mad|€|\$|%|h|min|mm|cm|m|l|kw|nm)(?![\p{L}\d])/iu, 'Number and unit joined by a normal space: they can land on two lines'],
+  ];
+  if (lang === 'fr') RULES.push(['fr-space', /\p{L}( [:;!?»]|« )/u, 'French punctuation after a normal space: « : ; ! ? » can be pushed alone onto the next line (use a non-breaking space)'], ['fr-space', /\p{L}[;!?](\s|$)/u, 'French punctuation needs a (non-breaking) space before ; ! ?']);
+  for (let n; (n = tw.nextNode());) for (const [rule, re, msg] of RULES) { const m = re.exec(n.data); if (m) push('warn', rule, `${msg}: ${snip(n.data, m.index + 1)}`, name(n.parentElement)); }
+  // 2. typography of blocks
+  const blocks = [...document.querySelectorAll('h1,h2,h3,h4,p,li,blockquote,figcaption,dd,.lede')].filter(shown);
+  for (const e of blocks) {
+    const cs = getComputedStyle(e), fs = parseFloat(cs.fontSize), lh = cs.lineHeight === 'normal' ? fs * 1.2 : parseFloat(cs.lineHeight), ls = cs.letterSpacing === 'normal' ? 0 : parseFloat(cs.letterSpacing);
+    const text = (e.innerText || '').trim(), lines = Math.round(e.getBoundingClientRect().height / lh);
+    if (!text) continue;
+    if (fs >= 44 && ls >= 0 && text.length > 3 && !/^\d+$/.test(text)) push('warn', 'display-tracking', `${Math.round(fs)}px headline at default letter-spacing: large type looks loose (tighten to about −0.02em)`, name(e));
+    if (fs >= 44 && lh / fs > 1.3 && lines > 1) push('warn', 'display-leading', `${Math.round(fs)}px headline with line-height ${(lh / fs).toFixed(2)}: big type wants about 0.95–1.15`, name(e));
+    if (fs <= 20 && lines >= 3 && lh / fs < 1.3 && /^(P|LI|BLOCKQUOTE|DD)$/.test(e.tagName)) push('warn', 'body-leading', `Body text with line-height ${(lh / fs).toFixed(2)}: reading text wants 1.4–1.7`, name(e));
+    if (/^(P|LI|BLOCKQUOTE|DD)$/.test(e.tagName) && fs <= 24 && lines >= 3 && !e.querySelector('br')) { const cpl = text.length / lines; if (cpl > 95) push('warn', 'measure', `About ${Math.round(cpl)} characters per line: hard to read (aim for 45–80, e.g. max-width: 68ch)`, name(e)); }
+    // a lone last word on a headline or a lede (only one word on the final line)
+    if ((/^H[1-3]$/.test(e.tagName) || fs >= 22) && lines >= 2 && text.split(/\s+/).length >= 4) {
+      const w = document.createTreeWalker(e, NodeFilter.SHOW_TEXT); let last = null; for (let n; (n = w.nextNode());) if (n.data.trim()) last = n;
+      if (last) {
+        const t = last.data.replace(/\s+$/, ''), end = t.length, sp = t.search(/\s\S+$/);
+        if (sp > 0) {
+          const r1 = document.createRange(); r1.setStart(last, sp + 1); r1.setEnd(last, end);
+          const prev = t.slice(0, sp).search(/\S+\s*$/), r0 = document.createRange(); r0.setStart(last, Math.max(0, prev)); r0.setEnd(last, sp);
+          const a = r0.getClientRects(), b = r1.getClientRects();
+          if (a.length && b.length && b[b.length - 1].top - a[a.length - 1].top > lh * .5 && t.slice(sp + 1).length < 14) push('warn', 'widow', `Last line holds one word ("${t.slice(sp + 1)}"): use text-wrap: balance / pretty, or a non-breaking space`, name(e));
+        }
+      }
+    }
+  }
+  // small capitals labels need air
+  for (const e of [...document.querySelectorAll('p,span,small,a,button,label,dt,th,li,div')].filter((x) => x.childElementCount === 0 && shown(x))) {
+    const cs = getComputedStyle(e), t = (e.textContent || '').trim(), fs = parseFloat(cs.fontSize), ls = cs.letterSpacing === 'normal' ? 0 : parseFloat(cs.letterSpacing);
+    if (t.length >= 4 && fs <= 16 && (cs.textTransform === 'uppercase' || cs.fontVariantCaps.includes('caps')) && /\p{L}{3}/u.test(t) && ls < fs * 0.04) push('warn', 'caps-tracking', 'Small capitals without letter-spacing: open them up (about 0.08–0.16em)', name(e));
+  }
+  // 3. photos stretched out of shape
+  for (const im of [...document.querySelectorAll('img')].filter(shown)) {
+    if (!im.naturalWidth || !im.naturalHeight || /\.svg($|\?)|^data:image\/svg/.test(im.currentSrc || im.src)) continue;
+    const r = im.getBoundingClientRect(), fit = getComputedStyle(im).objectFit;
+    if (fit === 'fill' && r.width > 40 && r.height > 40 && Math.abs(r.width / r.height / (im.naturalWidth / im.naturalHeight) - 1) > .03) push('fail', 'img-distort', `Photo stretched out of shape (${Math.round(r.width)}×${Math.round(r.height)} for a ${im.naturalWidth}×${im.naturalHeight} file): use object-fit: cover or the right ratio`, name(im));
+  }
+  // 4. corner radii that do not agree (controls and framed blocks)
+  const radii = new Map();
+  for (const e of [...document.querySelectorAll('button,input,select,textarea,.btn,[class*=card],a[class],figure,img,dialog,[role=dialog]')].filter(shown)) {
+    const v = getComputedStyle(e).borderTopLeftRadius; const px = parseFloat(v); if (!px || px >= 999 || v.includes('%') || px * 2 >= Math.min(e.offsetWidth, e.offsetHeight) - 1) continue;
+    radii.set(Math.round(px), (radii.get(Math.round(px)) || 0) + 1);
+  }
+  if (radii.size > 4) push('warn', 'radius-mix', `${radii.size} different corner radii on controls and frames (${[...radii.keys()].sort((a, b) => a - b).join(', ')} px): pick two or three and reuse them`, 'page');
+  // 5. links inside reading text that look like the text around them
+  for (const a of [...document.querySelectorAll('p a[href], li a[href], dd a[href]')].filter(shown).slice(0, 200)) {
+    const p = a.parentElement, ca = getComputedStyle(a), cp = getComputedStyle(p);
+    const own = (p.innerText || '').trim().length, links = [...p.querySelectorAll('a')].reduce((n, x) => n + (x.innerText || '').trim().length, 0);
+    if (own <= (a.innerText || '').trim().length + 12 || links >= own * .7) continue;   // a row of links, not a link inside reading text
+    const after = getComputedStyle(a, '::after'), before = getComputedStyle(a, '::before');
+    if ([after, before].some(x => x.content !== 'none' && parseFloat(x.height) > 0 && parseFloat(x.height) <= 4)) continue;   // underline drawn with a pseudo-element
+    if (!ca.textDecorationLine.includes('underline') && ca.color === cp.color && ca.fontWeight === cp.fontWeight && ca.borderBottomStyle === 'none' && ca.backgroundImage === 'none') push('warn', 'link-hidden', 'Link inside text looks like the text around it: underline it or set it apart', name(a));
+  }
+  for (const k of Object.keys(count)) if (count[k] > 3) out.push({ level: 'warn', rule: k, msg: `… and ${count[k] - 3} more of the same`, el: 'page' });
+  return out;
+}
+
+// Opened states: a resting screenshot never shows a dropdown list, a date picker, a window or a photo viewer.
+// Each one is opened for real and photographed. A browser's stock list or picker is drawn outside the page,
+// so it never appears in any screenshot: that absence is reported as the finding.
+async function openStates(page, W, tag) {
+  const mobile = W < 600, lines = []
+  const targets = await page.evaluate(() => {
+    const seen = new Set(), out = [], vis = (e) => { const r = e.getBoundingClientRect(); return e.checkVisibility() && r.width > 4 && r.height > 4 }
+    const nm = (e) => e.tagName.toLowerCase() + (e.id ? '#' + e.id : '') + ((e.getAttribute('aria-label') || (e.labels && e.labels[0] && e.labels[0].textContent) || e.textContent || '').trim() ? ` "${(e.getAttribute('aria-label') || (e.labels && e.labels[0] && e.labels[0].textContent) || e.textContent).trim().replace(/\s+/g, ' ').slice(0, 30)}"` : '')
+    const add = (e, kind) => { const k = kind + (e.id || e.name || e.className || out.length); if (seen.has(k) || out.length >= 8) return; seen.add(k); e.dataset.lensOpen = out.length; out.push({ i: out.length, kind, d: nm(e) }) }
+    document.querySelectorAll('select:not([multiple])').forEach((e) => vis(e.closest('.pk,label,div') || e) && add(e, 'list'))
+    document.querySelectorAll('input[type=date],input[type=time],input[type=datetime-local],input[type=month]').forEach((e) => vis(e.parentElement) && add(e, 'picker'))
+    document.querySelectorAll('[aria-haspopup=dialog],[aria-haspopup=true]:not(select)').forEach((e) => vis(e) && add(e, 'window'))
+    const ph = [...document.querySelectorAll('main img, article img')].find((im) => { const r = im.getBoundingClientRect(); return r.width >= 280 && r.height >= 180 && !im.closest('a,button') })
+    if (ph) add(ph, 'photo')
+    return out
+  })
+  for (const t of targets) {
+    const box = await page.evaluate((i) => {
+      document.querySelectorAll('dialog[open]').forEach((d) => d.close())
+      const e = document.querySelector(`[data-lens-open="${i}"]`); if (!e) return null
+      e.scrollIntoView({ block: 'center', behavior: 'instant' })
+      const host = e.matches('select,input') && e.getBoundingClientRect().width < 8 ? e.parentElement : e, r = host.getBoundingClientRect()
+      window.__lensOpenBefore = new Set([...document.querySelectorAll('[role=listbox],[role=menu],[role=grid],[role=dialog],dialog[open],:popover-open')].filter((x) => x.checkVisibility()))
+      return { x: r.left + Math.min(r.width / 2, 60), y: r.top + r.height / 2, href: location.href }
+    }, t.i)
+    if (!box) continue
+    await page.waitForTimeout(250)
+    try { if (mobile) await page.touchscreen.tap(box.x, box.y); else await page.mouse.click(box.x, box.y) } catch { continue }
+    await page.waitForTimeout(800)
+    const got = await page.evaluate((href) => {
+      if (location.href.split('#')[0] !== href.split('#')[0]) return 'left'
+      const p = [...document.querySelectorAll('[role=listbox],[role=menu],[role=grid],[role=dialog],dialog[open],:popover-open')].find((x) => x.checkVisibility() && !window.__lensOpenBefore.has(x) && x.getBoundingClientRect().height > 30)
+      return p ? 'panel' : 'none'
+    }, box.href)
+    if (got === 'left') { lines.push(`  OPEN ${t.d}: clicking it leaves the page (not photographed)`); await page.goBack().catch(() => {}); await settle(page); continue }
+    const file = `open-${tag}-${String(t.i + 1).padStart(2, '0')}.png`
+    if (got === 'panel') { await page.screenshot({ path: join(out, file) }); lines.push(`  OPEN ${t.kind} ${t.d}: designed ${t.kind === 'photo' ? 'viewer' : t.kind === 'window' ? 'window' : 'panel'} -> ${file}`) }
+    else if (t.kind === 'list') lines.push(`  STOCK-LIST ${t.d}: opens the browser's own grey list (drawn outside the page, so no screenshot can show it)`)
+    else if (t.kind === 'picker') lines.push(`  STOCK-PICKER ${t.d}: opens the browser's own calendar/picker (drawn outside the page)`)
+    else if (t.kind === 'photo') lines.push(`  NO-ZOOM ${t.d}: content photo, clicking does nothing`)
+    else lines.push(`  OPEN ${t.d}: says it opens a window, but nothing appeared`)
+    await page.keyboard.press('Escape').catch(() => {}); await page.waitForTimeout(300)
+  }
+  return lines
+}
+
 // ------------------------------------------------------------------ website mode
 if (siteMode) {
   const vps = (flags.viewports || '390x844,1440x900').split(',').map((v) => v.trim().split('x').map(Number)).filter(([w, h]) => w > 0 && h > 0)
@@ -306,6 +427,8 @@ if (siteMode) {
     }
     const r = await page.evaluate(textChecks, { W, H, mode: 'site' })
     styles.viewports[tag] = await page.evaluate(extractStyles)
+    const details = await page.evaluate(detailsAudit, { mobile: W < 600 })
+    const opened = flags['no-open'] ? [] : await openStates(page, W, tag)
     console.log(`\n[${W}x${H}] page ${docH}px tall, ${r.count} text elements checked`)
     console.log(`  full-${tag}.png${docH > CAP ? ` (cut at ${CAP}px of ${docH}px)` : ''}; ${tiles.length} tiles: ${tiles[0]} … ${tiles[tiles.length - 1]}${Math.ceil(fullH / H) > tiles.length ? ` (stopped at --max-tiles ${maxTiles}; rest is in full-${tag}.png)` : ''}`)
     if (r.sideways) { console.log('  ' + r.sideways); fail++ }
@@ -314,6 +437,8 @@ if (siteMode) {
     for (const i of r.issues) { console.log('  ' + i); fail++ }
     for (const c of r.contrast) console.log('  ' + c + '  (solid backgrounds only)')
     if (!r.issues.length && !r.sideways) console.log('  no overlap, sideways overflow or clipped text')
+    if (details.length) { console.log('  details (typography, punctuation, photos, radii):'); for (const x of details) console.log(`  ${x.level === 'fail' ? 'FAIL' : 'DETAIL'} ${x.rule}: ${x.msg} [${x.el}]`) } else console.log('  details: none flagged')
+    if (opened.length) { console.log('  opened states (lists, pickers, windows, photos):'); for (const l of opened) console.log('  ' + l) } else if (!flags['no-open']) console.log('  opened states: nothing to open on this page')
     await ctx.close()
   }
   writeFileSync(join(out, 'styles.json'), JSON.stringify(styles, null, 2))

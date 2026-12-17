@@ -25,7 +25,11 @@ First run on a new machine: if it prints "Playwright not found" or "Chromium cou
 | `file.html --site` | treat a local page as a website (same output as a URL) |
 | image | quarter crops and `grid.png` only |
 
-Options: `--viewports 390x844,1440x900,1920x1080`, `--max-tiles 12`, `--q "p=2"` (query string for local HTML), `--timeout 45000`.
+Websites also get two extra passes (in the console output):
+- **Opened states**: every dropdown, date field, window trigger and the first content photo is opened for real and photographed (`open-<w>-NN.png`). A resting screenshot never shows these. `STOCK-LIST` / `STOCK-PICKER` means the browser's own grey list or calendar opens: it is drawn outside the page, so no screenshot can show it, and that is the finding. `NO-ZOOM`: a content photo that cannot be enlarged. Skip with `--no-open`.
+- **Details**: craft points a template misses: a lone last word on headlines, large type at default letter-spacing or loose leading, small capitals without tracking, lines over ~95 characters, straight quotes, spaced hyphens, `...`, French punctuation without a non-breaking space, numbers split from their unit, stretched photos, too many corner radii, links that look like plain text.
+
+Options: `--viewports 390x844,1440x900,1920x1080`, `--no-open`, `--max-tiles 12`, `--q "p=2"` (query string for local HTML), `--timeout 45000`.
 Exit code: 0 = no blocking issue, 1 = a check failed, 2 = could not load / usage.
 
 ## Then look before you speak
