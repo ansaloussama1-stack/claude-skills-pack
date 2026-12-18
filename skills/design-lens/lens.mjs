@@ -356,10 +356,19 @@ async function openStates(page, W, tag) {
   const targets = await page.evaluate(() => {
     const seen = new Set(), out = [], vis = (e) => { const r = e.getBoundingClientRect(); return e.checkVisibility() && r.width > 4 && r.height > 4 }
     const nm = (e) => e.tagName.toLowerCase() + (e.id ? '#' + e.id : '') + ((e.getAttribute('aria-label') || (e.labels && e.labels[0] && e.labels[0].textContent) || e.textContent || '').trim() ? ` "${(e.getAttribute('aria-label') || (e.labels && e.labels[0] && e.labels[0].textContent) || e.textContent).trim().replace(/\s+/g, ' ').slice(0, 30)}"` : '')
-    const add = (e, kind) => { const k = kind + (e.id || e.name || e.className || out.length); if (seen.has(k) || out.length >= 8) return; seen.add(k); e.dataset.lensOpen = out.length; out.push({ i: out.length, kind, d: nm(e) }) }
-    document.querySelectorAll('select:not([multiple])').forEach((e) => vis(e.closest('.pk,label,div') || e) && add(e, 'list'))
+    const add = (e, kind) => { const k = kind + (e.id || e.name || e.className || out.length); if (seen.has(k) || out.length >= 14) return; seen.add(k); e.dataset.lensOpen = out.length; out.push({ i: out.length, kind, d: nm(e) }) }
+    // A native <select> that is hidden and replaced by a custom combobox is tested through that combobox.
+    const combos = [...document.querySelectorAll('[role=combobox],[aria-haspopup=listbox]')].filter(vis)
+    document.querySelectorAll('select:not([multiple])').forEach((e) => {
+      if (!e.checkVisibility() && combos.some((c) => c.parentElement && c.parentElement.contains(e))) return
+      if (vis(e.closest('.pk,label,div') || e)) add(e, 'list')
+    })
+    combos.forEach((e) => add(e, 'combo'))
     document.querySelectorAll('input[type=date],input[type=time],input[type=datetime-local],input[type=month]').forEach((e) => vis(e.parentElement) && add(e, 'picker'))
     document.querySelectorAll('[aria-haspopup=dialog],[aria-haspopup=true]:not(select)').forEach((e) => vis(e) && add(e, 'window'))
+    // Small components a resting screenshot never shows: accordions and toggles (menus, filters, disclosures)
+    ;[...document.querySelectorAll('details:not([open]) > summary')].filter(vis).slice(0, 2).forEach((e) => add(e, 'disclosure'))
+    ;[...document.querySelectorAll('button[aria-expanded=false],[role=button][aria-expanded=false]')].filter((e) => vis(e) && !e.matches('[role=combobox]')).slice(0, 4).forEach((e) => add(e, 'toggle'))
     const ph = [...document.querySelectorAll('main img, article img')].find((im) => { const r = im.getBoundingClientRect(); return r.width >= 280 && r.height >= 180 && !im.closest('a,button') })
     if (ph) add(ph, 'photo')
     return out
@@ -369,22 +378,32 @@ async function openStates(page, W, tag) {
       document.querySelectorAll('dialog[open]').forEach((d) => d.close())
       const e = document.querySelector(`[data-lens-open="${i}"]`); if (!e) return null
       e.scrollIntoView({ block: 'center', behavior: 'instant' })
-      const host = e.matches('select,input') && e.getBoundingClientRect().width < 8 ? e.parentElement : e, r = host.getBoundingClientRect()
+      const host = e.matches('select,input') && e.getBoundingClientRect().width < 8 ? e.parentElement : e
+      host.scrollIntoView({ block: 'center', behavior: 'instant' })
+      const r = host.getBoundingClientRect()
       window.__lensOpenBefore = new Set([...document.querySelectorAll('[role=listbox],[role=menu],[role=grid],[role=dialog],dialog[open],:popover-open')].filter((x) => x.checkVisibility()))
-      return { x: r.left + Math.min(r.width / 2, 60), y: r.top + r.height / 2, href: location.href }
+      const x = r.left + Math.min(r.width / 2, 60), y = r.top + r.height / 2, under = document.elementFromPoint(x, y)
+      const hit = under && under !== host && !host.contains(under) ? (under.tagName.toLowerCase() + (under.className && typeof under.className === 'string' ? '.' + under.className.trim().split(/\s+/)[0] : '')) : ''
+      return { x, y, href: location.href, hit }
     }, t.i)
     if (!box) continue
     await page.waitForTimeout(250)
     try { if (mobile) await page.touchscreen.tap(box.x, box.y); else await page.mouse.click(box.x, box.y) } catch { continue }
     await page.waitForTimeout(800)
-    const got = await page.evaluate((href) => {
+    const got = await page.evaluate(([href, i]) => {
       if (location.href.split('#')[0] !== href.split('#')[0]) return 'left'
+      const t = document.querySelector('[data-lens-open="' + i + '"]')
+      if (t && t.matches('summary')) return t.parentElement.open ? 'panel' : 'none'
+      if (t && t.getAttribute('aria-expanded') === 'true' && !t.matches('[role=combobox]')) return 'panel'
       const p = [...document.querySelectorAll('[role=listbox],[role=menu],[role=grid],[role=dialog],dialog[open],:popover-open')].find((x) => x.checkVisibility() && !window.__lensOpenBefore.has(x) && x.getBoundingClientRect().height > 30)
       return p ? 'panel' : 'none'
-    }, box.href)
+    }, [box.href, t.i])
     if (got === 'left') { lines.push(`  OPEN ${t.d}: clicking it leaves the page (not photographed)`); await page.goBack().catch(() => {}); await settle(page); continue }
     const file = `open-${tag}-${String(t.i + 1).padStart(2, '0')}.png`
-    if (got === 'panel') { await page.screenshot({ path: join(out, file) }); lines.push(`  OPEN ${t.kind} ${t.d}: designed ${t.kind === 'photo' ? 'viewer' : t.kind === 'window' ? 'window' : 'panel'} -> ${file}`) }
+    if (got === 'panel') { await page.screenshot({ path: join(out, file) }); lines.push(`  OPEN ${t.kind} ${t.d}: designed ${t.kind === 'photo' ? 'viewer' : t.kind === 'window' ? 'window' : t.kind === 'disclosure' || t.kind === 'toggle' ? 'opened state' : 'panel'} -> ${file}`) }
+    else if (box.hit) lines.push(`  COVERED ${t.d}: the click landed on ${box.hit} on top of it, so nothing could open`)
+    else if (t.kind === 'combo') lines.push(`  BROKEN-LIST ${t.d}: custom dropdown, but clicking it opened no list`)
+    else if (t.kind === 'disclosure' || t.kind === 'toggle') lines.push(`  NO-OPEN ${t.kind} ${t.d}: clicking it did not open anything`)
     else if (t.kind === 'list') lines.push(`  STOCK-LIST ${t.d}: opens the browser's own grey list (drawn outside the page, so no screenshot can show it)`)
     else if (t.kind === 'picker') lines.push(`  STOCK-PICKER ${t.d}: opens the browser's own calendar/picker (drawn outside the page)`)
     else if (t.kind === 'photo') lines.push(`  NO-ZOOM ${t.d}: content photo, clicking does nothing`)
